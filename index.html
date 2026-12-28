@@ -1,0 +1,1474 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>TOUGH-POS | FZ-N1 バーコード対応ハンディPOS</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts: M PLUS Rounded 1c & JetBrains Mono (バーコード数字用) -->
+    <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700;800&family=M+PLUS+Rounded+1c:wght@400;700;900&display=swap" rel="stylesheet">
+    <script>
+        tailwind.config = {
+            theme: {
+                extend: {
+                    fontFamily: {
+                        rounded: ['"M PLUS Rounded 1c"', 'sans-serif'],
+                        mono: ['"JetBrains Mono"', 'monospace'],
+                    },
+                    colors: {
+                        tough: {
+                            dark: '#0B132B',
+                            panel: '#1C2541',
+                            card: '#253256',
+                            cyan: '#00F5D4',
+                            blue: '#3A86FF',
+                            amber: '#FFBE0B',
+                            pink: '#FF006E',
+                            green: '#06D6A0'
+                        }
+                    }
+                }
+            }
+        }
+    </script>
+    <style>
+        body {
+            font-family: 'M PLUS Rounded 1c', sans-serif;
+            background-color: #0B132B;
+            color: #F8FAFC;
+            -webkit-tap-highlight-color: transparent;
+            user-select: none;
+        }
+        /* タップ時のフィードバック */
+        .btn-tactile {
+            transition: transform 0.08s cubic-bezier(0.4, 0, 0.2, 1), filter 0.1s;
+        }
+        .btn-tactile:active {
+            transform: scale(0.96);
+            filter: brightness(1.1);
+        }
+        /* スキャン成功時のフラッシュ演出 */
+        @keyframes scanFlash {
+            0% { background-color: rgba(0, 245, 212, 0.45); }
+            100% { background-color: transparent; }
+        }
+        .animate-scan-flash {
+            animation: scanFlash 0.35s ease-out;
+        }
+        /* レシートギザギザ */
+        .receipt-edge {
+            position: relative;
+            background: #FFFFFF;
+            color: #0F172A;
+        }
+        .receipt-edge::after {
+            content: "";
+            position: absolute;
+            left: 0;
+            bottom: -10px;
+            width: 100%;
+            height: 10px;
+            background: linear-gradient(135deg, #FFFFFF 50%, transparent 50%),
+                        linear-gradient(225deg, #FFFFFF 50%, transparent 50%);
+            background-size: 14px 14px;
+        }
+        /* カスタムスクロールバー */
+        ::-webkit-scrollbar {
+            width: 4px;
+            height: 4px;
+        }
+        ::-webkit-scrollbar-track {
+            background: rgba(255,255,255,0.03);
+        }
+        ::-webkit-scrollbar-thumb {
+            background: rgba(0, 245, 212, 0.3);
+            border-radius: 999px;
+        }
+        @keyframes popIn {
+            0% { opacity: 0; transform: scale(0.92); }
+            100% { opacity: 1; transform: scale(1); }
+        }
+        .animate-pop-in {
+            animation: popIn 0.18s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+        }
+    </style>
+</head>
+<body class="h-screen flex flex-col overflow-hidden">
+
+    <!-- スキャンフラッシュオーバーレイ -->
+    <div id="scan-flash-overlay" class="fixed inset-0 pointer-events-none z-50"></div>
+
+    <!-- 最上部：FZ-N1 ハードウェアスキャン待機ステータスバー -->
+    <div id="scanner-status-bar" class="bg-tough-panel border-b border-tough-cyan/30 px-2.5 py-1.5 flex items-center justify-between gap-2 shrink-0 z-30">
+        <div class="flex items-center gap-2 min-w-0">
+            <span class="relative flex h-2.5 w-2.5 shrink-0">
+                <span class="animate-ping absolute inline-flex h-full w-full rounded-full bg-tough-cyan opacity-75"></span>
+                <span class="relative inline-flex rounded-full h-2.5 w-2.5 bg-tough-cyan"></span>
+            </span>
+            <span class="text-[11px] sm:text-xs font-bold text-tough-cyan tracking-wider truncate">
+                FZ-N1 スキャン待機中
+            </span>
+            <span id="last-scanned-badge" class="hidden sm:inline-block font-mono text-[11px] bg-tough-dark/80 text-slate-300 px-2 py-0.5 rounded border border-slate-700">
+                LAST: ----
+            </span>
+        </div>
+
+        <!-- 手動/トリガー入力バー & カメラ起動 -->
+        <div class="flex items-center gap-1.5 shrink-0">
+            <form onsubmit="handleManualBarcodeSubmit(event)" class="flex items-center bg-tough-dark rounded-lg border border-slate-600 focus-within:border-tough-cyan overflow-hidden">
+                <input type="text" id="barcode-direct-input" inputmode="numeric" placeholder="JAN入力/スキャン"
+                    class="w-28 sm:w-40 bg-transparent text-xs font-mono text-white px-2 py-1 outline-none placeholder:text-slate-500">
+                <button type="submit" class="bg-tough-cyan/20 hover:bg-tough-cyan/30 text-tough-cyan text-xs font-bold px-2 py-1">
+                    読込
+                </button>
+            </form>
+            <button onclick="openCameraScanner()" title="カメラでスキャン" class="btn-tactile bg-tough-blue text-white p-1.5 rounded-lg text-xs font-bold flex items-center gap-1 shadow">
+                <span>📷</span><span class="hidden md:inline">カメラ</span>
+            </button>
+        </div>
+    </div>
+
+    <!-- メインヘッダーナビゲーション -->
+    <header class="bg-tough-dark px-2.5 sm:px-5 py-2 flex items-center justify-between border-b border-slate-800 shrink-0 z-20">
+        <div class="flex items-center gap-2">
+            <div class="w-8 h-8 rounded-xl bg-gradient-to-br from-tough-cyan to-tough-blue flex items-center justify-center text-tough-dark font-black text-base shadow-md">
+                ⚡
+            </div>
+            <div>
+                <h1 class="text-sm sm:text-lg font-black tracking-tight leading-none text-white">
+                    TOUGH<span class="text-tough-cyan">-POS</span>
+                </h1>
+                <p class="text-[10px] text-slate-400 font-mono">FZ-N1 HANDY TERMINAL</p>
+            </div>
+        </div>
+
+        <!-- タブ切り替え -->
+        <nav class="flex gap-1 sm:gap-2">
+            <button onclick="switchTab('register')" id="tab-register" class="btn-tactile px-2.5 sm:px-4 py-1.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-1 bg-tough-cyan text-tough-dark shadow">
+                <span>🛒</span><span>レジ</span>
+            </button>
+            <button onclick="switchTab('products')" id="tab-products" class="btn-tactile px-2.5 sm:px-4 py-1.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-1 bg-tough-panel text-slate-300 hover:bg-tough-card">
+                <span>🏷️</span><span>商品・JAN</span>
+            </button>
+            <button onclick="switchTab('history')" id="tab-history" class="btn-tactile px-2.5 sm:px-4 py-1.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-1 bg-tough-panel text-slate-300 hover:bg-tough-card">
+                <span>📊</span><span>売上・管理</span>
+            </button>
+        </nav>
+    </header>
+
+    <!-- メインコンテンツ -->
+    <main class="flex-1 overflow-hidden relative">
+
+        <!-- 1. レジ画面 (4.7インチ縦画面片手操作 & PC横画面両対応) -->
+        <section id="view-register" class="h-full flex flex-col lg:flex-row">
+
+            <!-- 左/上エリア：商品グリッド & クイックスキャンテスト -->
+            <div class="flex-1 flex flex-col min-h-0 p-2 sm:p-4">
+                <!-- カテゴリー & テストスキャンバー -->
+                <div class="flex items-center justify-between gap-2 pb-2 shrink-0">
+                    <div class="flex gap-1.5 overflow-x-auto no-scrollbar" id="category-filters">
+                        <!-- JSで生成 -->
+                    </div>
+                    <button onclick="simulateRandomScan()" class="btn-tactile shrink-0 bg-tough-panel border border-tough-amber/50 text-tough-amber text-[11px] font-bold px-2.5 py-1.5 rounded-lg flex items-center gap-1">
+                        <span>🔫</span><span class="hidden sm:inline">テスト</span>スキャン
+                    </button>
+                </div>
+
+                <!-- 商品カード一覧 -->
+                <div class="flex-1 overflow-y-auto pr-0.5">
+                    <div id="product-grid" class="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 lg:grid-cols-4 xl:grid-cols-5 gap-2 sm:gap-3 pb-2">
+                        <!-- JSで生成 -->
+                    </div>
+                </div>
+            </div>
+
+            <!-- 右/下エリア：お会計カゴパネル -->
+            <aside class="lg:w-[390px] xl:w-[430px] bg-tough-panel border-t-2 lg:border-t-0 lg:border-l border-tough-cyan/30 flex flex-col shrink-0 h-[48%] lg:h-full shadow-2xl">
+                <!-- カゴヘッダー -->
+                <div class="px-3 py-2 bg-tough-dark/60 flex justify-between items-center border-b border-slate-700/70 shrink-0">
+                    <div class="flex items-center gap-2">
+                        <span class="text-sm font-black text-white">🛍️ スキャン明細</span>
+                        <span id="cart-count-badge" class="bg-tough-cyan text-tough-dark font-black text-xs px-2 py-0.5 rounded-full">0点</span>
+                    </div>
+                    <button onclick="clearCart()" class="text-[11px] font-bold text-slate-400 hover:text-tough-pink bg-slate-800 px-2 py-1 rounded-lg transition">
+                        クリア
+                    </button>
+                </div>
+
+                <!-- カート内アイテムリスト -->
+                <div id="cart-items" class="flex-1 overflow-y-auto p-2 space-y-1.5">
+                    <!-- JSで生成 -->
+                </div>
+
+                <!-- 合計＆会計トリガー -->
+                <div class="p-2.5 sm:p-4 bg-tough-dark border-t border-slate-700 shrink-0 space-y-2">
+                    <!-- 税率スイッチ & 小計 -->
+                    <div class="flex items-center justify-between text-xs">
+                        <div class="flex bg-tough-panel p-0.5 rounded-lg border border-slate-700">
+                            <button onclick="setTaxRate(0)" id="tax-0" class="px-2 py-0.5 rounded font-bold transition">内税/0%</button>
+                            <button onclick="setTaxRate(8)" id="tax-8" class="px-2 py-0.5 rounded font-bold transition">8%</button>
+                            <button onclick="setTaxRate(10)" id="tax-10" class="px-2 py-0.5 rounded font-bold transition">10%</button>
+                        </div>
+                        <div class="text-slate-400 font-mono">
+                            小計:<span id="cart-subtotal">¥0</span> / 税:<span id="cart-tax">¥0</span>
+                        </div>
+                    </div>
+
+                    <!-- 合計金額 + お会計ボタン（片手で押しやすい横並び設計） -->
+                    <div class="flex items-center gap-2.5">
+                        <div class="flex-1 bg-tough-panel px-3 py-1.5 rounded-xl border border-slate-700">
+                            <div class="text-[10px] font-bold text-slate-400 leading-none">ごうけい金額</div>
+                            <div id="cart-total" class="font-mono font-black text-2xl sm:text-3xl text-tough-cyan leading-tight">¥0</div>
+                        </div>
+                        <button onclick="openPaymentModal()" id="btn-checkout" disabled
+                            class="btn-tactile px-5 sm:px-7 py-3.5 rounded-xl bg-tough-green disabled:bg-slate-700 text-tough-dark disabled:text-slate-500 font-black text-base sm:text-lg shadow-lg flex items-center gap-1.5 shrink-0 cursor-pointer disabled:cursor-not-allowed">
+                            <span>💰</span><span>会計へ</span>
+                        </button>
+                    </div>
+                </div>
+            </aside>
+        </section>
+
+        <!-- 2. 商品・バーコードマスタ管理画面 -->
+        <section id="view-products" class="h-full overflow-y-auto p-3 sm:p-6 hidden">
+            <div class="max-w-4xl mx-auto space-y-4 pb-16">
+                <!-- 商品新規登録カード -->
+                <div class="bg-tough-panel rounded-2xl p-4 sm:p-6 border border-tough-cyan/30 shadow-lg">
+                    <div class="flex items-center justify-between mb-3">
+                        <h2 class="text-base sm:text-lg font-black text-tough-cyan flex items-center gap-2">
+                            <span>➕</span> 商品・バーコード新規登録
+                        </h2>
+                        <button type="button" onclick="fillRandomJan('new-barcode')" class="text-xs font-bold bg-tough-dark text-tough-amber border border-tough-amber/40 px-2.5 py-1 rounded-lg">
+                            🎲 自動JAN生成
+                        </button>
+                    </div>
+
+                    <form id="add-product-form" onsubmit="handleAddProduct(event)" class="grid grid-cols-12 gap-2.5 sm:gap-3">
+                        <!-- バーコード番号 (FZ-N1でそのままスキャン入力可能) -->
+                        <div class="col-span-12 sm:col-span-5">
+                            <label class="block text-[11px] font-bold text-slate-400 mb-1">JAN / バーコード（トリガーでスキャン可）</label>
+                            <input type="text" id="new-barcode" inputmode="numeric" placeholder="例: 4901234567890"
+                                class="w-full p-2.5 rounded-xl bg-tough-dark border border-slate-600 focus:border-tough-cyan font-mono text-sm text-white outline-none">
+                        </div>
+
+                        <div class="col-span-3 sm:col-span-2">
+                            <label class="block text-[11px] font-bold text-slate-400 mb-1">アイコン</label>
+                            <select id="new-emoji" class="w-full text-xl p-2 rounded-xl bg-tough-dark border border-slate-600 text-white outline-none">
+                                <option value="🍪">🍪</option>
+                                <option value="🍩">🍩</option>
+                                <option value="🍫">🍫</option>
+                                <option value="🍬">🍬</option>
+                                <option value="🍦">🍦</option>
+                                <option value="🧃">🧃</option>
+                                <option value="🥤">🥤</option>
+                                <option value="🍵">🍵</option>
+                                <option value="🍙">🍙</option>
+                                <option value="🍞">🍞</option>
+                                <option value="🍜">🍜</option>
+                                <option value="✏️">✏️</option>
+                                <option value="📓">📓</option>
+                                <option value="✂️">✂️</option>
+                                <option value="🔋">🔋</option>
+                                <option value="📱">📱</option>
+                                <option value="🎮">🎮</option>
+                                <option value="🧸">🧸</option>
+                                <option value="📦">📦</option>
+                                <option value="🏷️">🏷️</option>
+                            </select>
+                        </div>
+
+                        <div class="col-span-9 sm:col-span-5">
+                            <label class="block text-[11px] font-bold text-slate-400 mb-1">商品名 *</label>
+                            <input type="text" id="new-name" required placeholder="例：ポテトチップス うすしお"
+                                class="w-full p-2.5 rounded-xl bg-tough-dark border border-slate-600 focus:border-tough-cyan font-bold text-sm text-white outline-none">
+                        </div>
+
+                        <div class="col-span-4 sm:col-span-4">
+                            <label class="block text-[11px] font-bold text-slate-400 mb-1">売価（円）*</label>
+                            <input type="number" id="new-price" required min="0" placeholder="150"
+                                class="w-full p-2.5 rounded-xl bg-tough-dark border border-slate-600 focus:border-tough-cyan font-mono font-bold text-sm text-white outline-none">
+                        </div>
+
+                        <div class="col-span-4 sm:col-span-4">
+                            <label class="block text-[11px] font-bold text-slate-400 mb-1">在庫数</label>
+                            <input type="number" id="new-stock" value="20" min="0"
+                                class="w-full p-2.5 rounded-xl bg-tough-dark border border-slate-600 focus:border-tough-cyan font-mono font-bold text-sm text-white outline-none">
+                        </div>
+
+                        <div class="col-span-4 sm:col-span-4">
+                            <label class="block text-[11px] font-bold text-slate-400 mb-1">カテゴリー</label>
+                            <select id="new-category" class="w-full p-2.5 rounded-xl bg-tough-dark border border-slate-600 font-bold text-sm text-white outline-none">
+                                <option value="おかし">おかし</option>
+                                <option value="のみもの">のみもの</option>
+                                <option value="ぶんぼうぐ">ぶんぼうぐ</option>
+                                <option value="食品">食品</option>
+                                <option value="その他">その他</option>
+                            </select>
+                        </div>
+
+                        <div class="col-span-12 pt-1">
+                            <button type="submit" class="btn-tactile w-full py-3 rounded-xl bg-tough-cyan text-tough-dark font-black text-sm sm:text-base shadow-md">
+                                ✔ マスタに登録する
+                            </button>
+                        </div>
+                    </form>
+                </div>
+
+                <!-- 登録済み商品・バーコード一覧 -->
+                <div class="bg-tough-panel rounded-2xl p-4 sm:p-6 border border-slate-700 shadow-lg">
+                    <div class="flex flex-wrap justify-between items-center gap-2 mb-3">
+                        <h2 class="text-base sm:text-lg font-black flex items-center gap-2">
+                            <span>📋</span> 登録済み商品マスタ (<span id="product-count">0</span>件)
+                        </h2>
+                        <div class="flex gap-2">
+                            <input type="text" id="product-search" oninput="renderProductManageList()" placeholder="🔍 名前・JAN検索"
+                                class="bg-tough-dark border border-slate-600 rounded-lg px-2.5 py-1 text-xs text-white outline-none focus:border-tough-cyan">
+                            <button onclick="resetDefaultProducts()" class="text-xs font-bold text-slate-400 hover:text-tough-pink underline">
+                                初期化
+                            </button>
+                        </div>
+                    </div>
+                    <div id="product-manage-list" class="divide-y divide-slate-700/70">
+                        <!-- JSで生成 -->
+                    </div>
+                </div>
+            </div>
+        </section>
+
+        <!-- 3. 売上・履歴・データ管理画面 -->
+        <section id="view-history" class="h-full overflow-y-auto p-3 sm:p-6 hidden">
+            <div class="max-w-4xl mx-auto space-y-4 pb-16">
+                <!-- サマリーカード -->
+                <div class="grid grid-cols-3 gap-2 sm:gap-4">
+                    <div class="bg-tough-panel border border-tough-cyan/30 rounded-2xl p-3 sm:p-5">
+                        <p class="text-[11px] sm:text-xs font-bold text-slate-400">💰 売上ごうけい</p>
+                        <p id="stat-total-sales" class="font-mono text-xl sm:text-3xl font-black text-tough-cyan mt-1">¥0</p>
+                    </div>
+                    <div class="bg-tough-panel border border-tough-blue/30 rounded-2xl p-3 sm:p-5">
+                        <p class="text-[11px] sm:text-xs font-bold text-slate-400">🧾 会計件数</p>
+                        <p id="stat-tx-count" class="font-mono text-xl sm:text-3xl font-black text-white mt-1">0<span class="text-xs ml-1">件</span></p>
+                    </div>
+                    <div class="bg-tough-panel border border-tough-green/30 rounded-2xl p-3 sm:p-5">
+                        <p class="text-[11px] sm:text-xs font-bold text-slate-400">📦 販売点数</p>
+                        <p id="stat-items-sold" class="font-mono text-xl sm:text-3xl font-black text-tough-green mt-1">0<span class="text-xs ml-1">点</span></p>
+                    </div>
+                </div>
+
+                <!-- データバックアップ（JSON書き出し/読み込み） -->
+                <div class="bg-tough-panel rounded-2xl p-4 border border-slate-700 flex flex-wrap items-center justify-between gap-3">
+                    <div>
+                        <h3 class="text-sm font-black text-white">💾 データバックアップ（商品マスタ・売上）</h3>
+                        <p class="text-xs text-slate-400">FZ-N1の端末移行やデータ保存に使えるJSONファイル出力</p>
+                    </div>
+                    <div class="flex gap-2">
+                        <button onclick="exportDataJson()" class="btn-tactile bg-tough-blue text-white text-xs font-bold px-3 py-2 rounded-xl">
+                            📤 書き出し
+                        </button>
+                        <label class="btn-tactile bg-tough-card border border-slate-600 text-white text-xs font-bold px-3 py-2 rounded-xl cursor-pointer">
+                            📥 読み込み
+                            <input type="file" accept=".json" onchange="importDataJson(event)" class="hidden">
+                        </label>
+                    </div>
+                </div>
+
+                <!-- レシート履歴リスト -->
+                <div class="bg-tough-panel rounded-2xl p-4 sm:p-6 border border-slate-700">
+                    <div class="flex justify-between items-center mb-3">
+                        <h2 class="text-base sm:text-lg font-black">🕒 お会計・レシート履歴</h2>
+                        <button onclick="clearHistory()" class="text-xs font-bold bg-tough-pink/20 text-tough-pink px-3 py-1 rounded-lg">
+                            履歴クリア
+                        </button>
+                    </div>
+                    <div id="history-list" class="space-y-2.5">
+                        <!-- JSで生成 -->
+                    </div>
+                </div>
+            </div>
+        </section>
+
+    </main>
+
+    <!-- お支払いモーダル -->
+    <div id="payment-modal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden items-center justify-center p-2.5 sm:p-6">
+        <div class="bg-tough-panel border border-tough-cyan/40 rounded-3xl w-full max-w-md shadow-2xl overflow-hidden animate-pop-in flex flex-col max-h-[95vh]">
+            <div class="bg-tough-dark px-4 py-3 flex justify-between items-center border-b border-slate-700">
+                <h3 class="text-base sm:text-lg font-black text-tough-cyan flex items-center gap-2"><span>💵</span> おしはらい計算</h3>
+                <button onclick="closePaymentModal()" class="w-8 h-8 rounded-full bg-slate-800 text-slate-300 font-bold">✕</button>
+            </div>
+
+            <div class="p-3.5 sm:p-5 overflow-y-auto space-y-3.5">
+                <!-- 金額表示 -->
+                <div class="bg-tough-dark rounded-2xl p-3.5 space-y-2 border border-slate-700">
+                    <div class="flex justify-between items-center">
+                        <span class="text-xs font-bold text-slate-400">おかいけい金額</span>
+                        <span id="pay-total" class="font-mono text-xl font-black text-white">¥0</span>
+                    </div>
+                    <div class="flex justify-between items-center border-t border-slate-800 pt-2">
+                        <span class="text-xs font-bold text-slate-400">おあずかり</span>
+                        <span id="pay-received" class="font-mono text-2xl font-black text-tough-cyan">¥0</span>
+                    </div>
+                    <div class="flex justify-between items-center border-t border-dashed border-slate-700 pt-2">
+                        <span class="text-xs font-bold text-slate-400">おつり</span>
+                        <span id="pay-change" class="font-mono text-2xl sm:text-3xl font-black text-tough-amber">¥0</span>
+                    </div>
+                </div>
+
+                <!-- 金額タップボタン -->
+                <div class="grid grid-cols-3 gap-2">
+                    <button onclick="setExactAmount()" class="btn-tactile col-span-3 py-2.5 rounded-xl bg-tough-amber text-tough-dark font-black text-base shadow">
+                        ✨ ちょうど（<span id="exact-amount-label">¥0</span>）
+                    </button>
+                    <button onclick="addMoney(10)" class="btn-tactile py-2.5 rounded-xl bg-tough-card border border-slate-600 font-mono font-bold text-sm">10円</button>
+                    <button onclick="addMoney(50)" class="btn-tactile py-2.5 rounded-xl bg-tough-card border border-slate-600 font-mono font-bold text-sm">50円</button>
+                    <button onclick="addMoney(100)" class="btn-tactile py-2.5 rounded-xl bg-tough-card border border-slate-600 font-mono font-bold text-sm">100円</button>
+                    <button onclick="addMoney(500)" class="btn-tactile py-2.5 rounded-xl bg-tough-card border border-slate-600 font-mono font-bold text-sm">500円</button>
+                    <button onclick="addMoney(1000)" class="btn-tactile py-2.5 rounded-xl bg-tough-blue/30 border border-tough-blue font-mono font-bold text-sm">1,000円</button>
+                    <button onclick="addMoney(5000)" class="btn-tactile py-2.5 rounded-xl bg-tough-blue/30 border border-tough-blue font-mono font-bold text-sm">5,000円</button>
+                    <button onclick="addMoney(10000)" class="btn-tactile col-span-2 py-2.5 rounded-xl bg-tough-green/20 border border-tough-green font-mono font-bold text-sm text-tough-green">10,000円</button>
+                    <button onclick="resetReceivedMoney()" class="btn-tactile py-2.5 rounded-xl bg-tough-pink/20 border border-tough-pink/50 text-tough-pink font-bold text-xs">クリア</button>
+                </div>
+
+                <button onclick="completePayment()" id="btn-complete-payment" disabled
+                    class="btn-tactile w-full py-3.5 rounded-2xl bg-tough-green disabled:bg-slate-700 text-tough-dark disabled:text-slate-500 font-black text-lg shadow-lg cursor-pointer disabled:cursor-not-allowed">
+                    🎉 おかいけい確定！
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 未登録バーコード クイック登録アシストモーダル -->
+    <div id="unknown-barcode-modal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden items-center justify-center p-3">
+        <div class="bg-tough-panel border-2 border-tough-amber rounded-3xl w-full max-w-md shadow-2xl overflow-hidden animate-pop-in">
+            <div class="bg-tough-amber text-tough-dark px-4 py-3 flex justify-between items-center">
+                <h3 class="font-black text-base flex items-center gap-1.5"><span>⚠️</span> 未登録バーコード検知！</h3>
+                <button onclick="closeUnknownBarcodeModal()" class="w-7 h-7 rounded-full bg-black/15 font-bold">✕</button>
+            </div>
+            <form onsubmit="handleQuickRegister(event)" class="p-4 space-y-3">
+                <div class="bg-tough-dark p-3 rounded-xl border border-slate-700 text-center">
+                    <p class="text-[11px] text-slate-400">読み取ったバーコード番号</p>
+                    <p id="quick-barcode-display" class="font-mono text-xl font-black text-tough-cyan tracking-wider mt-0.5">4900000000000</p>
+                </div>
+                <p class="text-xs text-slate-300 font-bold">このまま商品登録してカゴに追加できます！</p>
+
+                <div class="grid grid-cols-4 gap-2">
+                    <div class="col-span-1">
+                        <label class="block text-[10px] text-slate-400 mb-1">絵文字</label>
+                        <select id="quick-emoji" class="w-full text-xl p-2 rounded-xl bg-tough-dark border border-slate-600 text-white">
+                            <option value="🍪">🍪</option>
+                            <option value="🧃">🧃</option>
+                            <option value="🍙">🍙</option>
+                            <option value="✏️">✏️</option>
+                            <option value="📦">📦</option>
+                            <option value="🏷️">🏷️</option>
+                        </select>
+                    </div>
+                    <div class="col-span-3">
+                        <label class="block text-[10px] text-slate-400 mb-1">商品名 *</label>
+                        <input type="text" id="quick-name" required placeholder="商品名を入力"
+                            class="w-full p-2.5 rounded-xl bg-tough-dark border border-slate-600 focus:border-tough-amber text-sm font-bold text-white outline-none">
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-2 gap-2">
+                    <div>
+                        <label class="block text-[10px] text-slate-400 mb-1">価格（円）*</label>
+                        <input type="number" id="quick-price" required min="0" placeholder="100"
+                            class="w-full p-2.5 rounded-xl bg-tough-dark border border-slate-600 focus:border-tough-amber font-mono text-sm font-bold text-white outline-none">
+                    </div>
+                    <div>
+                        <label class="block text-[10px] text-slate-400 mb-1">カテゴリー</label>
+                        <select id="quick-category" class="w-full p-2.5 rounded-xl bg-tough-dark border border-slate-600 text-sm font-bold text-white outline-none">
+                            <option value="おかし">おかし</option>
+                            <option value="のみもの">のみもの</option>
+                            <option value="ぶんぼうぐ">ぶんぼうぐ</option>
+                            <option value="食品">食品</option>
+                            <option value="その他">その他</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div class="flex gap-2 pt-2">
+                    <button type="button" onclick="closeUnknownBarcodeModal()" class="flex-1 py-3 rounded-xl bg-slate-700 text-slate-300 font-bold text-sm">
+                        キャンセル
+                    </button>
+                    <button type="submit" class="btn-tactile flex-[2] py-3 rounded-xl bg-tough-amber text-tough-dark font-black text-sm shadow-lg">
+                        ＋ 登録してカゴへ追加
+                    </button>
+                </div>
+            </form>
+        </div>
+    </div>
+
+    <!-- バーコードラベル表示モーダル（別端末からのスキャンテスト用） -->
+    <div id="barcode-label-modal" class="fixed inset-0 bg-black/80 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="bg-white text-slate-900 rounded-3xl w-full max-w-xs p-5 shadow-2xl animate-pop-in text-center space-y-3">
+            <div class="flex justify-between items-center border-b pb-2">
+                <span class="text-xs font-black text-slate-500">🏷️ 商品バーコードラベル</span>
+                <button onclick="closeBarcodeLabelModal()" class="w-7 h-7 rounded-full bg-slate-100 font-bold text-slate-600">✕</button>
+            </div>
+            <div>
+                <p id="label-product-name" class="font-black text-lg"></p>
+                <p id="label-product-price" class="font-mono font-bold text-slate-500 text-sm"></p>
+            </div>
+            <!-- SVGバーコード描画領域 -->
+            <div id="label-svg-container" class="bg-white p-3 rounded-xl border-2 border-slate-200 flex flex-col items-center justify-center">
+            </div>
+            <p class="text-[11px] text-slate-400">FZ-N1のレーザーで画面を直接スキャンできます</p>
+            <button onclick="scanFromLabelModal()" class="btn-tactile w-full py-2.5 rounded-xl bg-tough-dark text-tough-cyan font-black text-sm">
+                🔫 この商品をレジに追加
+            </button>
+        </div>
+    </div>
+
+    <!-- カメラバーコードリーダーモーダル -->
+    <div id="camera-modal" class="fixed inset-0 bg-black/90 z-50 hidden items-center justify-center p-4">
+        <div class="bg-tough-panel border border-tough-cyan/40 rounded-3xl w-full max-w-md overflow-hidden animate-pop-in">
+            <div class="px-4 py-3 bg-tough-dark flex justify-between items-center">
+                <h3 class="font-black text-sm text-tough-cyan">📷 カメラスキャナー</h3>
+                <button onclick="closeCameraScanner()" class="w-8 h-8 rounded-full bg-slate-800 text-white font-bold">✕</button>
+            </div>
+            <div class="p-4 space-y-3">
+                <div class="relative bg-black rounded-2xl overflow-hidden aspect-video flex items-center justify-center border border-slate-700">
+                    <video id="camera-video" class="w-full h-full object-cover" playsinline></video>
+                    <div class="absolute inset-x-8 top-1/2 -translate-y-1/2 h-0.5 bg-tough-pink shadow-[0_0_8px_#FF006E]"></div>
+                </div>
+                <p id="camera-status-text" class="text-xs text-center text-slate-300 font-bold">
+                    バーコードを赤い線に合わせてください
+                </p>
+                <div class="bg-tough-dark p-2.5 rounded-xl text-[11px] text-slate-400">
+                    💡 <b>FZ-N1ユーザーへ:</b> 本体左右の黄色いハードウェアスキャンボタンを押す方が圧倒的に高速・高精度に読み取れます！
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- レシートモーダル -->
+    <div id="receipt-modal" class="fixed inset-0 bg-black/85 backdrop-blur-sm z-50 hidden items-center justify-center p-4">
+        <div class="w-full max-w-xs animate-pop-in flex flex-col items-center">
+            <div class="receipt-edge w-full p-5 rounded-t-xl shadow-2xl space-y-3">
+                <div class="text-center border-b-2 border-dashed border-slate-300 pb-2.5">
+                    <div class="text-2xl">⚡🏪</div>
+                    <h3 class="text-lg font-black">TOUGH-POS 領収書</h3>
+                    <p id="receipt-date" class="font-mono text-[11px] text-slate-500 mt-0.5"></p>
+                </div>
+
+                <div id="receipt-items" class="space-y-1 text-xs font-bold border-b-2 border-dashed border-slate-300 pb-2.5 max-h-44 overflow-y-auto">
+                </div>
+
+                <div class="space-y-1 text-xs font-bold">
+                    <div class="flex justify-between text-slate-500">
+                        <span>小計</span>
+                        <span id="receipt-subtotal" class="font-mono"></span>
+                    </div>
+                    <div class="flex justify-between text-slate-500">
+                        <span>消費税</span>
+                        <span id="receipt-tax" class="font-mono"></span>
+                    </div>
+                    <div class="flex justify-between text-base font-black pt-1">
+                        <span>ごうけい</span>
+                        <span id="receipt-total" class="font-mono"></span>
+                    </div>
+                    <div class="flex justify-between text-slate-600 pt-1">
+                        <span>おあずかり</span>
+                        <span id="receipt-received" class="font-mono"></span>
+                    </div>
+                    <div class="flex justify-between text-pink-600 text-base font-black">
+                        <span>おつり</span>
+                        <span id="receipt-change" class="font-mono"></span>
+                    </div>
+                </div>
+
+                <p class="text-center text-[11px] font-bold text-slate-400 pt-1">
+                    ありがとうございました！✨
+                </p>
+            </div>
+
+            <button onclick="closeReceiptModal()" class="btn-tactile mt-5 w-full py-3 rounded-2xl bg-tough-cyan text-tough-dark font-black text-base shadow-xl">
+                つぎのお客さんへ →
+            </button>
+        </div>
+    </div>
+
+    <!-- トースト通知 -->
+    <div id="toast" class="fixed top-24 left-1/2 -translate-x-1/2 bg-tough-cyan text-tough-dark px-5 py-2.5 rounded-full font-black text-xs sm:text-sm shadow-2xl z-50 hidden">
+        メッセージ
+    </div>
+
+    <script>
+        // --- サンプル商品マスタ (実在風JANコード付き) ---
+        const DEFAULT_PRODUCTS = [
+            { id: 1, barcode: '4901234000015', name: 'チョコチップクッキー', price: 120, emoji: '🍪', category: 'おかし', stock: 25 },
+            { id: 2, barcode: '4901234000022', name: 'いちごドーナツ', price: 150, emoji: '🍩', category: 'おかし', stock: 18 },
+            { id: 3, barcode: '4901234000039', name: 'りんごジュース', price: 100, emoji: '🧃', category: 'のみもの', stock: 30 },
+            { id: 4, barcode: '4901234000046', name: '緑茶ペットボトル', price: 140, emoji: '🍵', category: 'のみもの', stock: 24 },
+            { id: 5, barcode: '4901234000053', name: 'ソフトクリーム', price: 200, emoji: '🍦', category: 'おかし', stock: 15 },
+            { id: 6, barcode: '4901234000060', name: 'HBえんぴつ 3本', price: 110, emoji: '✏️', category: 'ぶんぼうぐ', stock: 40 },
+            { id: 7, barcode: '4901234000077', name: 'キャンパスノート', price: 180, emoji: '📓', category: 'ぶんぼうぐ', stock: 20 },
+            { id: 8, barcode: '4901234000084', name: 'ツナマヨおにぎり', price: 130, emoji: '🍙', category: '食品', stock: 12 },
+            { id: 9, barcode: '4901234000091', name: 'メロンパン', price: 160, emoji: '🍞', category: '食品', stock: 14 },
+            { id: 10, barcode: '4901234000107', name: '単3アルカリ電池', price: 320, emoji: '🔋', category: 'その他', stock: 10 }
+        ];
+
+        // --- アプリ状態 ---
+        let products = [];
+        let cart = [];
+        let history = [];
+        let currentCategory = 'すべて';
+        let taxRate = 10;
+        let receivedMoney = 0;
+        let currentLabelProduct = null;
+        let cameraStream = null;
+        let cameraScanInterval = null;
+
+        // --- FZ-N1 ハードウェアバーコードスキャナー（キーボードウェッジ）検知 ---
+        let scanBuffer = '';
+        let lastKeyTime = 0;
+
+        document.addEventListener('keydown', (e) => {
+            // モーダルが開いている時（未登録登録モーダル以外）や通常の入力欄にフォーカスがある場合の制御
+            const activeTag = document.activeElement.tagName;
+            const activeId = document.activeElement.id;
+
+            // バーコード専用入力欄にフォーカスがある場合はフォーム送信に任せる
+            if (activeId === 'barcode-direct-input') return;
+
+            // 商品登録フォームのバーコード欄にフォーカスがある場合、Enterでフォーム送信を防ぎつつ値だけ確定させる
+            if (activeId === 'new-barcode' && e.key === 'Enter') {
+                e.preventDefault();
+                playBeepSound();
+                showToast(`バーコード読込: ${document.activeElement.value}`);
+                document.getElementById('new-name').focus();
+                return;
+            }
+
+            // 他のテキスト入力欄（商品名や価格など）に入力中の場合は邪魔しない
+            if (activeTag === 'INPUT' || activeTag === 'SELECT' || activeTag === 'TEXTAREA') {
+                return;
+            }
+
+            const now = Date.now();
+            // FZ-N1などのハードウェアスキャナーは1文字あたり数ミリ秒〜50ms以内の超高速でキー送信する
+            if (now - lastKeyTime > 80) {
+                scanBuffer = '';
+            }
+            lastKeyTime = now;
+
+            if (e.key === 'Enter') {
+                if (scanBuffer.length >= 4) {
+                    e.preventDefault();
+                    const code = scanBuffer;
+                    scanBuffer = '';
+                    processScannedBarcode(code);
+                }
+            } else if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                scanBuffer += e.key;
+            }
+        });
+
+        // --- 初期化 ---
+        window.addEventListener('DOMContentLoaded', () => {
+            loadData();
+            renderCategoryFilters();
+            renderProducts();
+            renderCart();
+            updateTaxButtons();
+            renderProductManageList();
+            renderHistory();
+        });
+
+        // --- localStorage 保存・読込 ---
+        function loadData() {
+            const savedProducts = localStorage.getItem('tough_pos_products_v1');
+            products = savedProducts ? JSON.parse(savedProducts) : [...DEFAULT_PRODUCTS];
+
+            const savedHistory = localStorage.getItem('tough_pos_history_v1');
+            history = savedHistory ? JSON.parse(savedHistory) : [];
+        }
+
+        function saveProducts() {
+            localStorage.setItem('tough_pos_products_v1', JSON.stringify(products));
+        }
+
+        function saveHistory() {
+            localStorage.setItem('tough_pos_history_v1', JSON.stringify(history));
+        }
+
+        // --- バーコード処理のコアロジック ---
+        function handleManualBarcodeSubmit(e) {
+            e.preventDefault();
+            const input = document.getElementById('barcode-direct-input');
+            const code = input.value.trim();
+            if (!code) return;
+            input.value = '';
+            processScannedBarcode(code);
+        }
+
+        function processScannedBarcode(code) {
+            // スキャンフラッシュ演出
+            const overlay = document.getElementById('scan-flash-overlay');
+            overlay.classList.remove('animate-scan-flash');
+            void overlay.offsetWidth;
+            overlay.classList.add('animate-scan-flash');
+
+            // ステータスバーの最終スキャン表示更新
+            const badge = document.getElementById('last-scanned-badge');
+            badge.textContent = `LAST: ${code}`;
+            badge.classList.remove('hidden');
+
+            // 商品マスタからバーコード一致検索
+            const matchedProduct = products.find(p => p.barcode === code);
+
+            if (matchedProduct) {
+                playBeepSound();
+                // レジ画面以外にいる場合はレジ画面へ自動切替
+                switchTab('register');
+                addToCart(matchedProduct.id, true);
+                showToast(`🔫 ${matchedProduct.emoji} ${matchedProduct.name} (+1)`);
+            } else {
+                // 未登録バーコードの場合：エラービープ音＆クイック登録モーダル起動
+                playErrorBeep();
+                openUnknownBarcodeModal(code);
+            }
+        }
+
+        // テストスキャン（手元にバーコードがなくても挙動を試せるボタン）
+        function simulateRandomScan() {
+            if (products.length === 0) return;
+            const randomProduct = products[Math.floor(Math.random() * products.length)];
+            processScannedBarcode(randomProduct.barcode);
+        }
+
+        // --- 未登録バーコード クイック登録 ---
+        function openUnknownBarcodeModal(code) {
+            document.getElementById('quick-barcode-display').textContent = code;
+            document.getElementById('quick-name').value = '';
+            document.getElementById('quick-price').value = '';
+            const modal = document.getElementById('unknown-barcode-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+            setTimeout(() => document.getElementById('quick-name').focus(), 100);
+        }
+
+        function closeUnknownBarcodeModal() {
+            const modal = document.getElementById('unknown-barcode-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function handleQuickRegister(e) {
+            e.preventDefault();
+            const barcode = document.getElementById('quick-barcode-display').textContent;
+            const emoji = document.getElementById('quick-emoji').value;
+            const name = document.getElementById('quick-name').value.trim();
+            const price = parseInt(document.getElementById('quick-price').value, 10);
+            const category = document.getElementById('quick-category').value;
+
+            if (!name || isNaN(price)) return;
+
+            const newProd = {
+                id: Date.now(),
+                barcode,
+                name,
+                price,
+                emoji,
+                category,
+                stock: 20
+            };
+
+            products.unshift(newProd);
+            saveProducts();
+            renderProducts();
+            renderProductManageList();
+
+            closeUnknownBarcodeModal();
+            switchTab('register');
+            addToCart(newProd.id);
+            showToast(`✨ 「${name}」を登録して追加しました！`);
+        }
+
+        // --- 効果音 (Web Audio API) ---
+        let audioCtx;
+        function initAudio() {
+            if (!audioCtx) {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume();
+            }
+        }
+
+        // 業務用バーコードリーダーの「ピッ！」（2000Hz高音ビープ）
+        function playBeepSound() {
+            try {
+                initAudio();
+                const osc = audioCtx.createOscillator();
+                const gain = audioCtx.createGain();
+                osc.type = 'square';
+                osc.frequency.setValueAtTime(2093, audioCtx.currentTime); // C7
+                gain.gain.setValueAtTime(0.08, audioCtx.currentTime);
+                gain.gain.exponentialRampToValueAtTime(0.001, audioCtx.currentTime + 0.07);
+                osc.connect(gain);
+                gain.connect(audioCtx.destination);
+                osc.start();
+                osc.stop(audioCtx.currentTime + 0.07);
+            } catch (e) {}
+        }
+
+        // 未登録時の「ブブッ」音
+        function playErrorBeep() {
+            try {
+                initAudio();
+                const now = audioCtx.currentTime;
+                [0, 0.12].forEach(offset => {
+                    const osc = audioCtx.createOscillator();
+                    const gain = audioCtx.createGain();
+                    osc.type = 'sawtooth';
+                    osc.frequency.setValueAtTime(320, now + offset);
+                    gain.gain.setValueAtTime(0.1, now + offset);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.09);
+                    osc.connect(gain);
+                    gain.connect(audioCtx.destination);
+                    osc.start(now + offset);
+                    osc.stop(now + offset + 0.09);
+                });
+            } catch (e) {}
+        }
+
+        // 会計完了の「チャリン！」音
+        function playRegisterSound() {
+            try {
+                initAudio();
+                const now = audioCtx.currentTime;
+                const notes = [1046.5, 1318.5, 1568.0, 2093.0];
+                notes.forEach((freq, i) => {
+                    const osc = audioCtx.createOscillator();
+                    const gain = audioCtx.createGain();
+                    osc.type = 'triangle';
+                    osc.frequency.setValueAtTime(freq, now + i * 0.06);
+                    gain.gain.setValueAtTime(0.14, now + i * 0.06);
+                    gain.gain.exponentialRampToValueAtTime(0.001, now + i * 0.06 + 0.3);
+                    osc.connect(gain);
+                    gain.connect(audioCtx.destination);
+                    osc.start(now + i * 0.06);
+                    osc.stop(now + i * 0.06 + 0.3);
+                });
+            } catch (e) {}
+        }
+
+        // --- タブ切り替え ---
+        function switchTab(tab) {
+            ['register', 'products', 'history'].forEach(t => {
+                document.getElementById(`view-${t}`).classList.add('hidden');
+                const btn = document.getElementById(`tab-${t}`);
+                btn.className = 'btn-tactile px-2.5 sm:px-4 py-1.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-1 bg-tough-panel text-slate-300 hover:bg-tough-card';
+            });
+
+            document.getElementById(`view-${tab}`).classList.remove('hidden');
+            const activeBtn = document.getElementById(`tab-${tab}`);
+            activeBtn.className = 'btn-tactile px-2.5 sm:px-4 py-1.5 rounded-xl font-bold text-xs sm:text-sm flex items-center gap-1 bg-tough-cyan text-tough-dark shadow';
+
+            if (tab === 'history') renderHistory();
+            if (tab === 'products') renderProductManageList();
+        }
+
+        // --- カテゴリーフィルター ---
+        function renderCategoryFilters() {
+            const categories = ['すべて', 'おかし', 'のみもの', 'ぶんぼうぐ', '食品', 'その他'];
+            const container = document.getElementById('category-filters');
+            container.innerHTML = categories.map(cat => `
+                <button onclick="selectCategory('${cat}')" class="btn-tactile shrink-0 px-3 py-1.5 rounded-lg font-bold text-xs transition ${
+                    currentCategory === cat
+                        ? 'bg-tough-cyan text-tough-dark shadow'
+                        : 'bg-tough-panel text-slate-300 hover:bg-tough-card'
+                }">
+                    ${cat}
+                </button>
+            `).join('');
+        }
+
+        function selectCategory(cat) {
+            currentCategory = cat;
+            renderCategoryFilters();
+            renderProducts();
+        }
+
+        // --- 商品グリッド描画 ---
+        function renderProducts() {
+            const grid = document.getElementById('product-grid');
+            const filtered = currentCategory === 'すべて'
+                ? products
+                : products.filter(p => p.category === currentCategory);
+
+            if (filtered.length === 0) {
+                grid.innerHTML = `<div class="col-span-full text-center py-8 text-slate-500 font-bold text-xs">該当する商品がありません</div>`;
+                return;
+            }
+
+            grid.innerHTML = filtered.map(p => {
+                const isLowStock = p.stock <= 3;
+                return `
+                <button onclick="addToCart(${p.id})" class="btn-tactile bg-tough-panel hover:bg-tough-card rounded-2xl p-2 sm:p-3 border border-slate-700/80 flex flex-col items-center justify-between text-center relative overflow-hidden">
+                    <span class="absolute top-1.5 right-1.5 font-mono text-[9px] px-1.5 py-0.2 rounded ${isLowStock ? 'bg-tough-pink/30 text-tough-pink font-bold' : 'bg-slate-800 text-slate-400'}">
+                        残${p.stock}
+                    </span>
+                    <span class="text-2xl sm:text-4xl mt-1">${p.emoji}</span>
+                    <span class="font-bold text-[11px] sm:text-xs leading-tight line-clamp-2 h-7 sm:h-8 flex items-center text-slate-100 mt-1">${p.name}</span>
+                    <span class="font-mono font-black text-xs sm:text-sm text-tough-cyan mt-1">
+                        ¥${p.price.toLocaleString()}
+                    </span>
+                </button>
+            `}).join('');
+        }
+
+        // --- カート操作 ---
+        function addToCart(productId, silent = false) {
+            const product = products.find(p => p.id === productId);
+            if (!product) return;
+
+            if (!silent) playBeepSound();
+
+            const existing = cart.find(item => item.id === productId);
+            if (existing) {
+                existing.qty += 1;
+            } else {
+                cart.push({ ...product, qty: 1 });
+            }
+            renderCart();
+        }
+
+        function changeQty(productId, delta) {
+            const item = cart.find(i => i.id === productId);
+            if (!item) return;
+            item.qty += delta;
+            if (item.qty <= 0) {
+                cart = cart.filter(i => i.id !== productId);
+            }
+            renderCart();
+        }
+
+        function clearCart() {
+            cart = [];
+            renderCart();
+        }
+
+        function setTaxRate(rate) {
+            taxRate = rate;
+            updateTaxButtons();
+            renderCart();
+        }
+
+        function updateTaxButtons() {
+            [0, 8, 10].forEach(r => {
+                const btn = document.getElementById(`tax-${r}`);
+                if (r === taxRate) {
+                    btn.className = 'px-2 py-0.5 rounded font-bold transition bg-tough-cyan text-tough-dark';
+                } else {
+                    btn.className = 'px-2 py-0.5 rounded font-bold transition text-slate-400';
+                }
+            });
+        }
+
+        function calculateTotals() {
+            const subtotal = cart.reduce((sum, item) => sum + item.price * item.qty, 0);
+            const tax = Math.floor(subtotal * (taxRate / 100));
+            const total = subtotal + tax;
+            return { subtotal, tax, total };
+        }
+
+        function renderCart() {
+            const container = document.getElementById('cart-items');
+            const totalCount = cart.reduce((sum, item) => sum + item.qty, 0);
+            document.getElementById('cart-count-badge').textContent = `${totalCount}点`;
+
+            if (cart.length === 0) {
+                container.innerHTML = `
+                    <div class="h-full flex flex-col items-center justify-center text-slate-500 py-4">
+                        <span class="text-2xl mb-1">🔫</span>
+                        <p class="font-bold text-xs">バーコードをスキャン or 商品タップ</p>
+                    </div>
+                `;
+            } else {
+                container.innerHTML = cart.map(item => `
+                    <div class="bg-tough-card rounded-xl px-2.5 py-2 flex items-center justify-between gap-2 border border-slate-700/70">
+                        <div class="flex items-center gap-2 min-w-0 flex-1">
+                            <span class="text-xl shrink-0">${item.emoji}</span>
+                            <div class="min-w-0">
+                                <p class="font-bold text-xs sm:text-sm truncate text-white">${item.name}</p>
+                                <p class="font-mono text-[11px] text-tough-cyan">¥${item.price.toLocaleString()}</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1.5 shrink-0">
+                            <button onclick="changeQty(${item.id}, -1)" class="btn-tactile w-7 h-7 rounded-lg bg-tough-dark text-slate-300 font-black text-base flex items-center justify-center">－</button>
+                            <span class="w-6 text-center font-mono font-black text-sm text-white">${item.qty}</span>
+                            <button onclick="changeQty(${item.id}, 1)" class="btn-tactile w-7 h-7 rounded-lg bg-tough-cyan/20 text-tough-cyan font-black text-base flex items-center justify-center">＋</button>
+                        </div>
+                    </div>
+                `).join('');
+            }
+
+            const { subtotal, tax, total } = calculateTotals();
+            document.getElementById('cart-subtotal').textContent = `¥${subtotal.toLocaleString()}`;
+            document.getElementById('cart-tax').textContent = `¥${tax.toLocaleString()}`;
+            document.getElementById('cart-total').textContent = `¥${total.toLocaleString()}`;
+
+            document.getElementById('btn-checkout').disabled = cart.length === 0;
+        }
+
+        // --- お支払いモーダル ---
+        function openPaymentModal() {
+            const { total } = calculateTotals();
+            receivedMoney = 0;
+            document.getElementById('pay-total').textContent = `¥${total.toLocaleString()}`;
+            document.getElementById('exact-amount-label').textContent = `¥${total.toLocaleString()}`;
+            updatePaymentDisplay();
+
+            const modal = document.getElementById('payment-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closePaymentModal() {
+            const modal = document.getElementById('payment-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function addMoney(amount) {
+            receivedMoney += amount;
+            playBeepSound();
+            updatePaymentDisplay();
+        }
+
+        function setExactAmount() {
+            const { total } = calculateTotals();
+            receivedMoney = total;
+            playBeepSound();
+            updatePaymentDisplay();
+        }
+
+        function resetReceivedMoney() {
+            receivedMoney = 0;
+            updatePaymentDisplay();
+        }
+
+        function updatePaymentDisplay() {
+            const { total } = calculateTotals();
+            const change = receivedMoney - total;
+            document.getElementById('pay-received').textContent = `¥${receivedMoney.toLocaleString()}`;
+
+            const changeEl = document.getElementById('pay-change');
+            const completeBtn = document.getElementById('btn-complete-payment');
+
+            if (change >= 0) {
+                changeEl.textContent = `¥${change.toLocaleString()}`;
+                changeEl.className = 'font-mono text-2xl sm:text-3xl font-black text-tough-amber';
+                completeBtn.disabled = false;
+            } else {
+                changeEl.textContent = `不足 ¥${Math.abs(change).toLocaleString()}`;
+                changeEl.className = 'font-mono text-lg font-black text-tough-pink';
+                completeBtn.disabled = true;
+            }
+        }
+
+        function completePayment() {
+            const { subtotal, tax, total } = calculateTotals();
+            const change = receivedMoney - total;
+            const now = new Date();
+
+            // 在庫数の自動減算
+            cart.forEach(cartItem => {
+                const prod = products.find(p => p.id === cartItem.id);
+                if (prod) {
+                    prod.stock = Math.max(0, prod.stock - cartItem.qty);
+                }
+            });
+            saveProducts();
+            renderProducts();
+
+            const tx = {
+                id: Date.now(),
+                date: now.toLocaleString('ja-JP'),
+                items: cart.map(i => ({ name: i.name, emoji: i.emoji, price: i.price, qty: i.qty })),
+                subtotal,
+                tax,
+                taxRate,
+                total,
+                received: receivedMoney,
+                change
+            };
+
+            history.unshift(tx);
+            saveHistory();
+
+            playRegisterSound();
+            closePaymentModal();
+            showReceipt(tx);
+            clearCart();
+        }
+
+        // --- レシート表示 ---
+        function showReceipt(tx) {
+            document.getElementById('receipt-date').textContent = tx.date;
+            document.getElementById('receipt-items').innerHTML = tx.items.map(item => `
+                <div class="flex justify-between">
+                    <span>${item.emoji} ${item.name} ×${item.qty}</span>
+                    <span class="font-mono">¥${(item.price * item.qty).toLocaleString()}</span>
+                </div>
+            `).join('');
+
+            document.getElementById('receipt-subtotal').textContent = `¥${tx.subtotal.toLocaleString()}`;
+            document.getElementById('receipt-tax').textContent = `¥${tx.tax.toLocaleString()}`;
+            document.getElementById('receipt-total').textContent = `¥${tx.total.toLocaleString()}`;
+            document.getElementById('receipt-received').textContent = `¥${tx.received.toLocaleString()}`;
+            document.getElementById('receipt-change').textContent = `¥${tx.change.toLocaleString()}`;
+
+            const modal = document.getElementById('receipt-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeReceiptModal() {
+            const modal = document.getElementById('receipt-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        // --- 商品・バーコードマスタ管理 ---
+        function fillRandomJan(inputId) {
+            // 490 + 9桁ランダム + チェックデジット計算 (JAN-13)
+            let base = '490' + Math.floor(100000000 + Math.random() * 900000000).toString();
+            let sum = 0;
+            for (let i = 0; i < 12; i++) {
+                sum += parseInt(base[i], 10) * (i % 2 === 0 ? 1 : 3);
+            }
+            const checkDigit = (10 - (sum % 10)) % 10;
+            document.getElementById(inputId).value = base + checkDigit;
+        }
+
+        function handleAddProduct(e) {
+            e.preventDefault();
+            let barcode = document.getElementById('new-barcode').value.trim();
+            if (!barcode) {
+                fillRandomJan('new-barcode');
+                barcode = document.getElementById('new-barcode').value;
+            }
+
+            const emoji = document.getElementById('new-emoji').value;
+            const name = document.getElementById('new-name').value.trim();
+            const price = parseInt(document.getElementById('new-price').value, 10);
+            const stock = parseInt(document.getElementById('new-stock').value, 10) || 0;
+            const category = document.getElementById('new-category').value;
+
+            if (!name || isNaN(price)) return;
+
+            // 同じバーコードが既にあれば上書き更新
+            const existingIndex = products.findIndex(p => p.barcode === barcode);
+            if (existingIndex !== -1) {
+                products[existingIndex] = { ...products[existingIndex], name, price, emoji, stock, category };
+                showToast(`🔄 「${name}」の情報を更新しました`);
+            } else {
+                products.unshift({
+                    id: Date.now(),
+                    barcode,
+                    name,
+                    price,
+                    emoji,
+                    stock,
+                    category
+                });
+                showToast(`✨ 「${name}」を登録しました！`);
+            }
+
+            saveProducts();
+            renderProducts();
+            renderProductManageList();
+
+            document.getElementById('new-barcode').value = '';
+            document.getElementById('new-name').value = '';
+            document.getElementById('new-price').value = '';
+        }
+
+        function adjustStock(id, delta) {
+            const p = products.find(item => item.id === id);
+            if (!p) return;
+            p.stock = Math.max(0, p.stock + delta);
+            saveProducts();
+            renderProducts();
+            renderProductManageList();
+        }
+
+        function deleteProduct(id) {
+            products = products.filter(p => p.id !== id);
+            cart = cart.filter(c => c.id !== id);
+            saveProducts();
+            renderProducts();
+            renderCart();
+            renderProductManageList();
+            showToast('商品を削除しました');
+        }
+
+        function resetDefaultProducts() {
+            products = [...DEFAULT_PRODUCTS];
+            saveProducts();
+            renderProducts();
+            renderProductManageList();
+            showToast('サンプル商品マスタに初期化しました');
+        }
+
+        function renderProductManageList() {
+            const query = (document.getElementById('product-search')?.value || '').toLowerCase();
+            const filtered = products.filter(p =>
+                p.name.toLowerCase().includes(query) || (p.barcode && p.barcode.includes(query))
+            );
+
+            document.getElementById('product-count').textContent = filtered.length;
+            const container = document.getElementById('product-manage-list');
+
+            container.innerHTML = filtered.map(p => `
+                <div class="py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div class="flex items-center gap-3 min-w-0">
+                        <span class="text-3xl shrink-0">${p.emoji}</span>
+                        <div class="min-w-0">
+                            <p class="font-bold text-sm text-white truncate">${p.name}</p>
+                            <div class="flex flex-wrap items-center gap-2 mt-0.5">
+                                <span class="font-mono text-[11px] bg-tough-dark text-tough-cyan px-2 py-0.5 rounded border border-slate-700">
+                                    JAN: ${p.barcode || '未設定'}
+                                </span>
+                                <span class="font-mono text-xs font-bold text-slate-300">¥${p.price.toLocaleString()}</span>
+                                <span class="text-[11px] text-slate-400">[${p.category}]</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="flex items-center justify-end gap-2 shrink-0">
+                        <!-- 在庫調整 -->
+                        <div class="flex items-center bg-tough-dark rounded-lg border border-slate-700 px-1.5 py-1 gap-1.5">
+                            <span class="text-[10px] text-slate-400">在庫</span>
+                            <button onclick="adjustStock(${p.id}, -1)" class="w-6 h-6 rounded bg-slate-800 text-xs font-bold">－</button>
+                            <span class="font-mono text-xs font-bold w-6 text-center">${p.stock}</span>
+                            <button onclick="adjustStock(${p.id}, 1)" class="w-6 h-6 rounded bg-slate-800 text-xs font-bold">＋</button>
+                        </div>
+
+                        <!-- バーコードラベル表示 -->
+                        <button onclick="openBarcodeLabelModal(${p.id})" class="btn-tactile px-2.5 py-1.5 rounded-lg bg-tough-blue/20 border border-tough-blue/50 text-tough-cyan font-bold text-xs">
+                            🏷️ バーコード
+                        </button>
+
+                        <button onclick="deleteProduct(${p.id})" class="btn-tactile px-2.5 py-1.5 rounded-lg bg-tough-pink/20 text-tough-pink font-bold text-xs">
+                            削除
+                        </button>
+                    </div>
+                </div>
+            `).join('');
+        }
+
+        // --- バーコードSVGラベル生成（Code128 / 疑似バーコードビジュアル生成） ---
+        function openBarcodeLabelModal(id) {
+            const p = products.find(item => item.id === id);
+            if (!p) return;
+            currentLabelProduct = p;
+
+            document.getElementById('label-product-name').textContent = `${p.emoji} ${p.name}`;
+            document.getElementById('label-product-price').textContent = `¥${p.price.toLocaleString()} (税込/税抜)`;
+
+            const code = p.barcode || '4900000000000';
+            document.getElementById('label-svg-container').innerHTML = generateBarcodeSvg(code);
+
+            const modal = document.getElementById('barcode-label-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+        }
+
+        function closeBarcodeLabelModal() {
+            const modal = document.getElementById('barcode-label-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        function scanFromLabelModal() {
+            if (!currentLabelProduct) return;
+            closeBarcodeLabelModal();
+            processScannedBarcode(currentLabelProduct.barcode);
+        }
+
+        function generateBarcodeSvg(code) {
+            // 決定論的なバーパターンを生成（見た目も本格的なバーコード）
+            let bars = '';
+            let x = 10;
+            // スタートガード
+            bars += `<rect x="${x}" y="5" width="2" height="65" fill="#000"/>`; x += 4;
+            bars += `<rect x="${x}" y="5" width="2" height="65" fill="#000"/>`; x += 5;
+
+            for (let i = 0; i < code.length; i++) {
+                const digit = code.charCodeAt(i) % 10;
+                const w1 = (digit % 3) + 1;
+                const g1 = ((digit + 1) % 2) + 2;
+                const w2 = ((digit + 2) % 3) + 1;
+                const g2 = ((digit + 3) % 2) + 2;
+
+                bars += `<rect x="${x}" y="5" width="${w1}" height="55" fill="#000"/>`;
+                x += w1 + g1;
+                bars += `<rect x="${x}" y="5" width="${w2}" height="55" fill="#000"/>`;
+                x += w2 + g2;
+
+                if (i === Math.floor(code.length / 2)) {
+                    // センターガード
+                    bars += `<rect x="${x}" y="5" width="2" height="65" fill="#000"/>`; x += 4;
+                    bars += `<rect x="${x}" y="5" width="2" height="65" fill="#000"/>`; x += 5;
+                }
+            }
+
+            // ストップガード
+            bars += `<rect x="${x}" y="5" width="2" height="65" fill="#000"/>`; x += 4;
+            bars += `<rect x="${x}" y="5" width="2" height="65" fill="#000"/>`; x += 10;
+
+            return `
+                <svg viewBox="0 0 ${x} 85" class="w-full max-w-[240px] h-auto">
+                    <rect x="0" y="0" width="${x}" height="85" fill="#FFF"/>
+                    ${bars}
+                    <text x="${x / 2}" y="80" font-family="monospace" font-size="12" font-weight="bold" text-anchor="middle" fill="#000">${code}</text>
+                </svg>
+            `;
+        }
+
+        // --- カメラスキャナー (BarcodeDetector API対応) ---
+        async function openCameraScanner() {
+            const modal = document.getElementById('camera-modal');
+            modal.classList.remove('hidden');
+            modal.classList.add('flex');
+
+            const video = document.getElementById('camera-video');
+            const statusText = document.getElementById('camera-status-text');
+
+            try {
+                cameraStream = await navigator.mediaDevices.getUserMedia({
+                    video: { facingMode: 'environment' }
+                });
+                video.srcObject = cameraStream;
+                await video.play();
+
+                if ('BarcodeDetector' in window) {
+                    const detector = new BarcodeDetector({ formats: ['ean_13', 'ean_8', 'code_128', 'qr_code'] });
+                    statusText.textContent = 'カメラでバーコードを認識中...';
+                    cameraScanInterval = setInterval(async () => {
+                        try {
+                            const barcodes = await detector.detect(video);
+                            if (barcodes.length > 0) {
+                                const code = barcodes[0].rawValue;
+                                closeCameraScanner();
+                                processScannedBarcode(code);
+                            }
+                        } catch (err) {}
+                    }, 300);
+                } else {
+                    statusText.textContent = 'このブラウザはカメラ自動認識に非対応です（FZ-N1の横ボタンを使ってね！）';
+                }
+            } catch (err) {
+                statusText.textContent = 'カメラを起動できませんでした（権限を確認してください）';
+            }
+        }
+
+        function closeCameraScanner() {
+            if (cameraScanInterval) {
+                clearInterval(cameraScanInterval);
+                cameraScanInterval = null;
+            }
+            if (cameraStream) {
+                cameraStream.getTracks().forEach(track => track.stop());
+                cameraStream = null;
+            }
+            const modal = document.getElementById('camera-modal');
+            modal.classList.add('hidden');
+            modal.classList.remove('flex');
+        }
+
+        // --- 売上履歴 & バックアップ ---
+        function renderHistory() {
+            const totalSales = history.reduce((sum, tx) => sum + tx.total, 0);
+            const totalItems = history.reduce((sum, tx) => sum + tx.items.reduce((s, i) => s + i.qty, 0), 0);
+
+            document.getElementById('stat-total-sales').textContent = `¥${totalSales.toLocaleString()}`;
+            document.getElementById('stat-tx-count').innerHTML = `${history.length}<span class="text-xs ml-1">件</span>`;
+            document.getElementById('stat-items-sold').innerHTML = `${totalItems}<span class="text-xs ml-1">点</span>`;
+
+            const list = document.getElementById('history-list');
+            if (history.length === 0) {
+                list.innerHTML = `<div class="text-center py-6 text-slate-500 font-bold text-xs">まだお会計の履歴がありません</div>`;
+                return;
+            }
+
+            list.innerHTML = history.map(tx => `
+                <div class="bg-tough-dark rounded-xl p-3 border border-slate-700/80 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <p class="font-mono text-[11px] text-slate-400">${tx.date}</p>
+                        <p class="font-bold text-xs text-white truncate mt-0.5">
+                            ${tx.items.map(i => `${i.emoji}${i.name}×${i.qty}`).join(' / ')}
+                        </p>
+                    </div>
+                    <span class="font-mono font-black text-base text-tough-cyan shrink-0">¥${tx.total.toLocaleString()}</span>
+                </div>
+            `).join('');
+        }
+
+        function clearHistory() {
+            history = [];
+            saveHistory();
+            renderHistory();
+            showToast('売上履歴をクリアしました');
+        }
+
+        function exportDataJson() {
+            const data = {
+                exportedAt: new Date().toISOString(),
+                products,
+                history
+            };
+            const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `tough-pos-backup-${new Date().toISOString().slice(0, 10)}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast('📤 バックアップJSONを保存しました');
+        }
+
+        function importDataJson(event) {
+            const file = event.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                try {
+                    const parsed = JSON.parse(e.target.result);
+                    if (Array.isArray(parsed.products)) {
+                        products = parsed.products;
+                        saveProducts();
+                    }
+                    if (Array.isArray(parsed.history)) {
+                        history = parsed.history;
+                        saveHistory();
+                    }
+                    renderProducts();
+                    renderProductManageList();
+                    renderHistory();
+                    showToast('📥 データを復元しました！');
+                } catch (err) {
+                    showToast('⚠️ ファイルの読み込みに失敗しました');
+                }
+            };
+            reader.readAsText(file);
+        }
+
+        // --- トースト通知 ---
+        function showToast(msg) {
+            const toast = document.getElementById('toast');
+            toast.textContent = msg;
+            toast.classList.remove('hidden');
+            setTimeout(() => {
+                toast.classList.add('hidden');
+            }, 2200);
+        }
+    </script>
+</body>
+</html>
